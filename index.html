@@ -51,10 +51,23 @@
 <body>
 <header>
   <h1>Marcaje en ruta</h1>
-  <small><span id="empresa">Cargando…</span></small>
+  <small><span id="empresa">Conectando…</span></small>
 </header>
 <main>
   <div id="msg" class="msg"></div>
+
+  <div id="diag" class="card hidden" style="border:2px solid #c0392b">
+    <b style="color:#991b1b">No se pudo conectar con el servidor</b>
+    <p id="diagTxt" style="font-size:14px;margin:8px 0"></p>
+    <ol style="font-size:14px;padding-left:20px;margin:6px 0">
+      <li>En Apps Script: <b>Implementar → Gestionar implementaciones → ✏️</b>. Versión: <b>Nueva versión</b>. Quién tiene acceso: <b>Cualquier persona</b>. Luego <b>Implementar</b>.</li>
+      <li>Si no existe la opción "Cualquier persona", la cuenta (por ejemplo, institucional) no permite acceso público: usa una cuenta Gmail personal.</li>
+      <li>Revisa que el link de abajo sea el de tu implementación.</li>
+    </ol>
+    <p style="font-size:12px;color:#6b7280;word-break:break-all;margin:6px 0" id="diagUrl"></p>
+    <button class="btn-prim" onclick="diagnosticar()">Volver a probar</button>
+  </div>
+
 
   <!-- LOGIN -->
   <section id="vLogin" class="card">
@@ -90,7 +103,6 @@
     </div>
 
     <div id="comp" class="card comp hidden"></div>
-
     <div class="card">
       <b>Mis marcas de hoy</b>
       <ul class="hoy" id="hoy"></ul>
@@ -101,28 +113,77 @@
 
 <script>
   /* =========================================================
-     PEGA AQUÍ EL LINK DE TU APLICACIÓN WEB (el que termina en /exec)
+     LINK DE TU APLICACIÓN WEB DE APPS SCRIPT (termina en /exec)
      ========================================================= */
-  const API = 'https://script.google.com/macros/s/AKfycbygjngNd2hTOh3BsLovAI2qk-xQlzvHtLiUmwwN49GrLxflPXeLAYDepZg6npFwQX-exg/exec';
+  const API = 'https://script.google.com/macros/s/AKfycbxGYw1R30AJko3tKUCNStcGsDucTc9kG-GudWqhfH6EGridHmNp2ESeO_qJkR7_T2i6Xw/exec';
+  const VERSION_PAGINA = '1.4';
 
   // Valores por defecto; se actualizan con la configuración de la planilla
   var TIPOS = ['Ingreso', 'Inicio colación', 'Fin colación', 'Salida'];
   var FOTO_OBLIGATORIA = true;
 
-  // Conecta la app con Google Apps Script mediante el link /exec
+  /* ---------- Conexión con Apps Script ----------
+     Lecturas: JSONP (etiqueta <script>), que funciona desde cualquier sitio.
+     Marcas: POST "no-cors" con un código único + consulta del resultado por JSONP. */
+  function jsonp(fn, args, espera) {
+    return new Promise(function (resolve, reject) {
+      if (API.indexOf('/exec') === -1) { reject(new Error('CONFIG')); return; }
+      var cb = '__cb' + Date.now().toString(36) + Math.floor(Math.random() * 1e6);
+      var s = document.createElement('script');
+      var listo = false;
+      var t = setTimeout(function () { fin(new Error('NO_RESPONDE')); }, espera || 15000);
+      function fin(err, val) {
+        if (listo) return; listo = true; clearTimeout(t);
+        try { delete window[cb]; } catch (e) { window[cb] = undefined; }
+        if (s.parentNode) s.parentNode.removeChild(s);
+        if (err) reject(err); else resolve(val);
+      }
+      window[cb] = function (r) {
+        if (r && r.ok) fin(null, r.data); else fin(new Error((r && r.error) || 'Error en el servidor.'));
+      };
+      s.onerror = function () { fin(new Error('NO_RESPONDE')); };
+      // Si cargó pero no era nuestra respuesta (por ejemplo, la página de inicio de sesión de Google)
+      s.onload = function () { setTimeout(function () { fin(new Error('NO_RESPONDE')); }, 100); };
+      s.src = API + '?api=' + encodeURIComponent(fn) + '&args=' + encodeURIComponent(JSON.stringify(args || [])) +
+              '&callback=' + cb + '&_=' + Date.now();
+      document.head.appendChild(s);
+    });
+  }
+
+  function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  async function enviarMarca(datos) {
+    var reqId = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+    try {
+      await fetch(API, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ fn: 'registrarMarca', args: [datos], reqId: reqId }) });
+    } catch (e) {
+      throw new Error('No hay conexión a internet. Revisa la señal e intenta de nuevo.');
+    }
+    for (var i = 0; i < 10; i++) {
+      var r = await jsonp('resultado', [reqId], 10000);
+      if (r) { if (r.ok) return r.data; throw new Error(r.error || 'Error en el servidor.'); }
+      await esperar(1500);
+    }
+    throw new Error('La marca se envió, pero no se pudo confirmar. Revisa "Mis marcas de hoy" antes de repetirla.');
+  }
+
+  function textoError(e) {
+    if (e && e.message === 'CONFIG') return 'Falta configurar el link de la app en este archivo.';
+    if (e && e.message === 'NO_RESPONDE') return 'El servidor no responde. Revisa la señal; si el problema sigue, avisa al supervisor.';
+    return (e && e.message) || 'Error desconocido.';
+  }
+
+  // Misma forma de llamar que dentro de Apps Script: google.script.run.withSuccessHandler(..).fn(..)
   window.google = { script: {} };
   Object.defineProperty(window.google.script, 'run', { get: function () {
-    let ok = function () {}, ko = function () {};
-    const p = new Proxy({}, { get: function (t, fn) {
+    var ok = function () {}, ko = function () {};
+    var p = new Proxy({}, { get: function (t, fn) {
       if (fn === 'withSuccessHandler') return function (f) { ok = f; return p; };
       if (fn === 'withFailureHandler') return function (f) { ko = f; return p; };
       return function () {
-        const args = Array.prototype.slice.call(arguments);
-        if (API.indexOf('/exec') === -1) { ko(new Error('Falta configurar el link de la app (API) en este archivo.')); return; }
-        fetch(API, { method: 'POST', body: JSON.stringify({ fn: fn, args: args }) })
-          .then(function (r) { return r.json(); })
-          .then(function (j) { if (j.ok) ok(j.data); else ko(new Error(j.error || 'Error en el servidor.')); })
-          .catch(function () { ko(new Error('No hay conexión con el servidor. Revisa la señal e intenta de nuevo.')); });
+        var args = Array.prototype.slice.call(arguments);
+        var promesa = fn === 'registrarMarca' ? enviarMarca(args[0]) : jsonp(fn, args);
+        promesa.then(function (d) { ok(d); }, function (e) { ko(new Error(textoError(e))); });
       };
     }});
     return p;
@@ -306,16 +367,35 @@
   })();
 </script>
 <script>
-  // Carga nombre de empresa, tipos de marca y si la foto es obligatoria
-  google.script.run
-    .withSuccessHandler(function (c) {
-      TIPOS = c.tipos; FOTO_OBLIGATORIA = c.fotoObligatoria;
-      document.getElementById('empresa').textContent = c.empresa;
-      document.getElementById('ver').textContent = c.version + ' (página externa)';
-      var fr = document.getElementById('fotoReq'); if (fr) fr.textContent = FOTO_OBLIGATORIA ? '(obligatoria)' : '(opcional)';
-    })
-    .withFailureHandler(function (e) { document.getElementById('empresa').textContent = 'Sin conexión con el servidor'; })
-    .configPublica();
+  // Diagnóstico de conexión y carga de la configuración
+  function diagnosticar() {
+    var d = document.getElementById('diag');
+    document.getElementById('diagUrl').textContent = 'Link configurado: ' + API;
+    document.getElementById('empresa').textContent = 'Conectando…';
+    jsonp('ping', [], 12000).then(function (r) {
+      if (String(r.version) !== VERSION_PAGINA) {
+        d.classList.remove('hidden');
+        document.getElementById('diagTxt').textContent = 'El servidor responde, pero tiene la versión ' + r.version +
+          ' del código y esta página necesita la ' + VERSION_PAGINA + '. Copia el código nuevo en Apps Script y publica una nueva versión (paso 1).';
+        document.getElementById('empresa').textContent = 'Versión del servidor desactualizada';
+        return;
+      }
+      d.classList.add('hidden');
+      return jsonp('configPublica', []).then(function (c) {
+        TIPOS = c.tipos; FOTO_OBLIGATORIA = c.fotoObligatoria;
+        document.getElementById('empresa').textContent = c.empresa;
+        document.getElementById('ver').textContent = c.version + ' · conectado';
+        var fr = document.getElementById('fotoReq'); if (fr) fr.textContent = FOTO_OBLIGATORIA ? '(obligatoria)' : '(opcional)';
+      });
+    }).catch(function (e) {
+      d.classList.remove('hidden');
+      document.getElementById('empresa').textContent = 'Sin conexión con el servidor';
+      document.getElementById('diagTxt').textContent = e.message === 'CONFIG'
+        ? 'Este archivo no tiene configurado el link /exec de Apps Script.'
+        : 'El link de Apps Script no respondió. Casi siempre es porque el acceso no es "Cualquier persona" o porque no se publicó una versión nueva. Si el celular no tiene internet, también aparece este aviso.';
+    });
+  }
+  diagnosticar();
 </script>
 <!-- FIN DE marcar -->
 </body>
