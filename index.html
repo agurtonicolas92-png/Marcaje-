@@ -103,6 +103,7 @@
     </div>
 
     <div id="comp" class="card comp hidden"></div>
+
     <div class="card">
       <b>Mis marcas de hoy</b>
       <ul class="hoy" id="hoy"></ul>
@@ -115,8 +116,8 @@
   /* =========================================================
      LINK DE TU APLICACIÓN WEB DE APPS SCRIPT (termina en /exec)
      ========================================================= */
-  const API = 'https://script.google.com/macros/s/AKfycbxGYw1R30AJko3tKUCNStcGsDucTc9kG-GudWqhfH6EGridHmNp2ESeO_qJkR7_T2i6Xw/exec';
-  const VERSION_PAGINA = '1.4';
+  const API = 'https://script.google.com/macros/s/AKfycbygjngNd2hTOh3BsLovAI2qk-xQlzvHtLiUmwwN49GrLxflPXeLAYDepZg6npFwQX-exg/exec';
+  const VERSION_PAGINA = '1.5';
 
   // Valores por defecto; se actualizan con la configuración de la planilla
   var TIPOS = ['Ingreso', 'Inicio colación', 'Fin colación', 'Salida'];
@@ -152,19 +153,32 @@
 
   function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+  async function conReintento(f, veces) {
+    for (var k = 0; ; k++) {
+      try { return await f(); }
+      catch (e) { if (k >= (veces || 2) || e.message !== 'NO_RESPONDE') throw e; await esperar(1200); }
+    }
+  }
+
+  function avance(t) { var g = document.getElementById('gps'); if (g) g.textContent = t; }
+
+  // La marca viaja solo por GET (JSONP): primero la foto en partes, luego los datos.
   async function enviarMarca(datos) {
     var reqId = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    try {
-      await fetch(API, { method: 'POST', mode: 'no-cors', body: JSON.stringify({ fn: 'registrarMarca', args: [datos], reqId: reqId }) });
-    } catch (e) {
-      throw new Error('No hay conexión a internet. Revisa la señal e intenta de nuevo.');
+    var d = Object.assign({}, datos); var foto = d.foto || ''; delete d.foto;
+    var trozos = [];
+    if (foto) {
+      var b64 = foto.split(',')[1].replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+      for (var i = 0; i < b64.length; i += 2500) trozos.push(b64.slice(i, i + 2500));
     }
-    for (var i = 0; i < 10; i++) {
-      var r = await jsonp('resultado', [reqId], 10000);
-      if (r) { if (r.ok) return r.data; throw new Error(r.error || 'Error en el servidor.'); }
-      await esperar(1500);
+    for (var j = 0; j < trozos.length; j += 4) {
+      avance('Enviando foto… ' + Math.round(100 * j / trozos.length) + '%');
+      await Promise.all(trozos.slice(j, j + 4).map(function (t, k) {
+        return conReintento(function () { return jsonp('subirParte', [reqId, j + k, t], 20000); }, 2);
+      }));
     }
-    throw new Error('La marca se envió, pero no se pudo confirmar. Revisa "Mis marcas de hoy" antes de repetirla.');
+    avance('Registrando marca…');
+    return await conReintento(function () { return jsonp('marcar', [d, reqId, trozos.length], 30000); }, 2);
   }
 
   function textoError(e) {
@@ -315,7 +329,7 @@
     const img = new Image();
     const url = URL.createObjectURL(archivo);
     img.onload = () => {
-      const max = 640, k = Math.min(1, max / Math.max(img.width, img.height));
+      const max = 480, k = Math.min(1, max / Math.max(img.width, img.height));
       const cv = document.createElement('canvas');
       cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
       const ctx = cv.getContext('2d');
@@ -326,7 +340,7 @@
       ctx.fillStyle = 'rgba(0,0,0,.55)'; ctx.fillRect(0, cv.height - alto - 8, cv.width, alto + 8);
       ctx.fillStyle = '#fff'; ctx.font = Math.round(alto * 0.7) + 'px sans-serif';
       ctx.fillText(sello, 8, cv.height - 10);
-      fotoData = cv.toDataURL('image/jpeg', 0.72);
+      fotoData = cv.toDataURL('image/jpeg', 0.6);
       URL.revokeObjectURL(url);
       $('fotoPrev').src = fotoData; $('fotoPrev').classList.remove('hidden');
       $('fotoTxt').classList.add('hidden'); $('fotoBox').classList.add('lista');
